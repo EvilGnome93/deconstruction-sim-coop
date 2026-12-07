@@ -5,11 +5,14 @@ single-player, no official mod support). Goal: one player hosts, friends join th
 share the warehouse, jobs, money and the destruction of the house.
 
 Status: **feasibility proven for the game side** (read state, drive game functions, record and replay
-destruction). The network side is not built yet.
+destruction). v12 adds a first live co-op test over Steam: what one player breaks, breaks for the other.
 
 ## What is here
 
-- `mod/DSCoopProbe/` : UE4SS Lua probe mod (record and replay, hooks, spy mode)
+- `mod/DSCoopProbe/` : UE4SS Lua probe mod (record and replay, hooks, spy mode, live co-op)
+- `relay/DSCoopRelay/` : Steam helper (C#, .NET Framework 4.8) that carries the events between players
+- `scripts/package.ps1` : builds the helper and makes `dist/DSCoopProbe-vNN.zip` to send to a friend
+- `tools/compare_ids.py` : compares two Ctrl+K dumps from two PCs
 - `docs/FINDINGS.md` : everything learned about the game's internals and what was proven
 - `docs/examples/rec_example.txt` : example recording (format of `rec_latest.txt`)
 - `CLAUDE.md` : context and working rules for Claude Code
@@ -22,7 +25,19 @@ destruction). The network side is not built yet.
 
 Keys (avoid F10, ConsoleEnablerMod uses it): F6 player and money, F7 toggle logging, F8 census,
 F9 +1000 money (throwaway save only), Ctrl+K dump component ids, Ctrl+R record, Ctrl+P replay,
-Ctrl+T spy mode.
+Ctrl+N co-op counters, Ctrl+T spy mode.
+
+## Play co-op (test)
+
+Both players need UE4SS and the mod from the zip (it contains `DSCoopProbe\relay\DSCoopRelay.exe`).
+
+1. Host: send your save file to your friend. Both start the game and load that same save.
+2. Host: start `DSCoopRelay.exe`, pick 1 (Host).
+3. Friend: start `DSCoopRelay.exe`, pick 2 (Join). It finds the host through Steam, or asks for the join code.
+4. Break things. Keep the helper window open; it shows every event sent and received.
+
+Start the game before the helper: the helper logs in to Steam as the game, and Steam may refuse to start
+the game if the helper is already running. Problems: send `relay\relay_log.txt` and the UE4SS console log.
 
 ## Test loop
 

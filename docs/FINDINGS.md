@@ -61,8 +61,14 @@ Debris stays local and cosmetic. Pickups and vehicles need host authority. UE4SS
 goes through a small companion program (mod writes outbox file, reads inbox file; companion relays over TCP/Steam)
 or a C++ UE4SS mod using Winsock.
 
+Chosen (v12): the companion is `DSCoopRelay.exe` (C#, Facepunch.Steamworks, app id 2487150). Players meet in a
+friends-only Steam lobby and lines go over Steam P2P (relayed, no ports). The mod appends events to
+`net_outbox.txt` and polls `net_inbox.txt` every 250 ms. Both players send and apply (no host authority yet).
+Sending pauses for 20 s after `LoadGame`/`LoadPlayer` so the game's own load-time destruction is not sent.
+Untested in the real game so far.
+
 ## Roadmap
-1. Live event streaming through a companion relay (host to friend).
+1. Live event streaming through a companion relay (v12 built, first real test pending).
 2. Pickups and loose items.
 3. Cross-PC ID check.
 4. Money, warehouse, jobs sync, avatars, vehicles.

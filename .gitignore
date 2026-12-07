@@ -7,3 +7,11 @@ hooks_failed.txt
 UE4SS_ObjectDump.txt
 *_actor_data.csv
 *.usmap
+# co-op files written by the mod and the relay helper
+net_outbox.txt
+net_inbox.txt
+relay_log.txt
+# build output
+bin/
+obj/
+dist/

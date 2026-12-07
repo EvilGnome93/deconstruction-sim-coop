@@ -1,11 +1,11 @@
--- DSCoopProbe v11 (v10.1 plus: replay hits every same-named object and hides it first, hooks retry after game start; v9 plus recording/replay of doors, windows and furniture, pickup logging)
+-- DSCoopProbe v12 (v11 plus: live co-op over Steam via the DSCoopRelay helper, net_outbox/net_inbox files, Ctrl+N co-op counters, Ctrl+K also dumps doors, windows, furniture and connectors; v11: v10.1 plus: replay hits every same-named object and hides it first, hooks retry after game start; v9 plus recording/replay of doors, windows and furniture, pickup logging)
 -- Feasibility probes for a Deconstruction Simulator co-op mod.
 --
 -- F6: print player position, rotation and money
 -- F7: toggle event logging (hooks stay registered, they just stop printing)
 -- F8: count live house parts, pickups and fragments in the world
--- Ctrl+K: write every house component (owner actor, name, id) to ids_HHMMSS.txt next to this mod,
---      so two sessions can be compared to see whether the ids are stable across loads
+-- Ctrl+K: write the ids of house parts, connectors, doors, windows and furniture to ids_HHMMSS.txt next to
+--      this mod, so two PCs (or two sessions) can be compared with tools/compare_ids.py
 -- F9: give +1000 money through the game's own AddMoneyInstantly
 --     (tests that we can drive game functions from Lua; use a throwaway save)
 
@@ -228,54 +228,10 @@ local function describeFirstParam(...)
     return out
 end
 
-------------------------------------------------------------------------
--- Ctrl+K: dump all component ids to a file (stability test across sessions)
--- Each line is flushed to disk before the next component is touched, so if the game
--- ever crashes, the LAST line of the file shows which component was being processed.
-------------------------------------------------------------------------
 local function scriptDir()
     local src = (debug.getinfo(1, "S").source or ""):gsub("^@", "")
     return src:match("^(.*)[/\\][^/\\]*$") or "."
 end
-
-RegisterKeyBind(Key.K, { ModifierKey.CONTROL }, function()
-    runSafely("Ctrl+K", function()
-        if not findFirstLive("BP_DeconstructionSimCharacter_C") then
-            log("no player character found, load into a house or the warehouse first")
-            return
-        end
-        local comps = findAllLive("BP_InteractiveComponentBase_C")
-        local path = scriptDir() .. "/../ids_" .. os.date("%H%M%S") .. ".txt"
-        local f, err = io.open(path, "w")
-        if not f then
-            log("cannot open " .. path .. ": " .. tostring(err))
-            return
-        end
-        log(string.format("dumping %d components to %s", #comps, path))
-        local written, skipped = 0, 0
-        for i, c in ipairs(comps) do
-            f:write(string.format("#%d BEFORE %s\n", i, lastSegment(fullName(c))))
-            f:flush()
-            local owner = nil
-            local okValid = c:IsValid()
-            if okValid then
-                local okOwner, o = pcall(function() return c:GetOwner() end)
-                if okOwner and o and o:IsValid() then owner = o end
-            end
-            if owner then
-                local okId, id = pcall(function() return c:GetComponentIdentifier():ToString() end)
-                f:write(string.format("%s\t%s\t%s\n", lastSegment(fullName(owner)), lastSegment(fullName(c)), okId and id or "?"))
-                written = written + 1
-            else
-                f:write("SKIPPED (no valid owner)\n")
-                skipped = skipped + 1
-            end
-            f:flush()
-        end
-        f:close()
-        log(string.format("done: %d written, %d skipped, file: %s", written, skipped, path))
-    end)
-end)
 
 ------------------------------------------------------------------------
 -- Ctrl+R: start/stop recording destruction events
@@ -310,26 +266,62 @@ local function recFilePath()
     return scriptDir() .. "/../rec_latest.txt"
 end
 
+------------------------------------------------------------------------
+-- Live co-op (v12). Every destruction event is appended to net_outbox.txt next to this mod.
+-- The relay helper (DSCoopRelay.exe) sends it over Steam to the other player, whose helper
+-- appends it to their net_inbox.txt. This mod polls the inbox and applies the events with
+-- the replay code. Line format: E<TAB>kind<TAB>actor<TAB>name<TAB>id<TAB>loc
+------------------------------------------------------------------------
+local NET_OUT = scriptDir() .. "/../net_outbox.txt"
+local NET_IN = scriptDir() .. "/../net_inbox.txt"
+local NET_MUTE_AFTER_LOAD = 20 -- seconds; the game itself destroys saved parts while loading
+local netSent = {}            -- "actor|name" -> os.time() of the last send, so one action goes out once
+local netMutedUntil = 0
+local netMutedCount = 0
+local netStats = { sent = 0, got = 0, done = 0, missing = 0, failed = 0 }
+
+local function netEmit(e)
+    if os.time() < netMutedUntil then
+        netMutedCount = netMutedCount + 1
+        return
+    end
+    local key = e.actor .. "|" .. e.name
+    local now = os.time()
+    if netSent[key] and now - netSent[key] < 30 then return end
+    netSent[key] = now
+    local f = io.open(NET_OUT, "ab")
+    if not f then return end
+    f:write(table.concat({ "E", e.kind, e.actor, e.name, e.id, e.loc }, "\t") .. "\n")
+    f:close()
+    netStats.sent = netStats.sent + 1
+    if logging then log(string.format("net sent %s %s/%s", e.kind, e.actor, e.name)) end
+end
+
+-- Hands one destruction event to co-op and, while Ctrl+R is on, to the recording.
+local function onDestroyEvent(e, recordKey)
+    netEmit(e)
+    if not recording or recordedKeys[recordKey] then return end
+    recordedKeys[recordKey] = true
+    recorded[#recorded + 1] = e
+    log(string.format("rec #%d  %s  %s / %s", #recorded, e.kind, e.actor, e.name))
+end
+
 local function registerRecorder(path, kind)
     local ok, err = pcall(function()
         RegisterHook(path, function(self, comp)
-            if not recording or replaying then return end
+            if replaying then return end
             local okA, actor = pcall(function() return self:get() end)
             local okC, c = pcall(function() return comp:get() end)
             if not (okA and okC and actor and c) then return end
             local actorName = lastSegment(fullName(actor))
             local compName = lastSegment(fullName(c))
-            local key = actorName .. "|" .. compName
-            if recordedKeys[key] then return end
-            recordedKeys[key] = true
-            recorded[#recorded + 1] = {
+            onDestroyEvent({
                 kind = kind,
                 actor = actorName,
                 name = compName,
                 id = componentId(c),
                 loc = componentLoc(c),
-            }
-            log(string.format("rec #%d  %s  %s / %s", #recorded, kind, actorName, compName))
+            }, actorName .. "|" .. compName)
         end)
     end)
     if not ok then log("recorder hook FAILED: " .. path .. " (" .. tostring(err) .. ")") end
@@ -356,7 +348,7 @@ local recorders2, recorders2Failed = 0, 0
 
 local function registerRecorder2(path, kind, hasComp)
     local function cb(self, p1)
-            if not recording or replaying then return end
+            if replaying then return end
             local okA, actor = pcall(function() return self:get() end)
             if not (okA and actor and actor:IsValid()) then return end
             local actorName = lastSegment(fullName(actor))
@@ -369,11 +361,8 @@ local function registerRecorder2(path, kind, hasComp)
             else
                 loc = actorLoc(actor)
             end
-            local key = kind .. "|" .. actorName .. "|" .. name
-            if recordedKeys[key] then return end
-            recordedKeys[key] = true
-            recorded[#recorded + 1] = { kind = kind, actor = actorName, name = name, id = "-", loc = loc }
-            log(string.format("rec #%d  %s  %s / %s", #recorded, kind, actorName, name))
+            onDestroyEvent({ kind = kind, actor = actorName, name = name, id = "-", loc = loc },
+                kind .. "|" .. actorName .. "|" .. name)
     end
     local ok, err = pcall(RegisterHook, path, cb)
     if ok then recorders2 = recorders2 + 1 else
@@ -459,6 +448,119 @@ local function addrOf(o)
     return "?"
 end
 
+------------------------------------------------------------------------
+-- Ctrl+K: dump the ids of everything we want to sync to ids_HHMMSS.txt next to this mod.
+-- Used for the cross-PC check: two PCs load the same save, both press Ctrl+K, then
+-- tools/compare_ids.py compares the two files.
+-- Data lines: kind<TAB>owner<TAB>name<TAB>id<TAB>loc<TAB>extra
+--   part  = house part component (owner actor, component, GUID)
+--   conn  = connector component (owner actor, component)
+--   actor = door, window or furniture actor (base class, actor name, -, location, save tag)
+--   acomp = mesh component of such an actor (owner actor, component)
+-- Lines starting with # are progress markers, flushed before each object is touched,
+-- so if the game ever crashes the last marker shows which object was being read.
+------------------------------------------------------------------------
+local function saveTag(a)
+    local getters = {
+        function() return a:GetActualSaveTag() end,
+        function() return a.DoorTag end,
+        function() return a.WindowTag end,
+    }
+    for _, getter in ipairs(getters) do
+        local ok, v = pcall(getter)
+        if ok and v ~= nil then
+            if type(v) ~= "string" then
+                local okS, s = pcall(function() return v:ToString() end)
+                v = okS and s or nil
+            end
+            if v and v ~= "" and v ~= "None" then return v end
+        end
+    end
+    return "-"
+end
+
+local function ownerOf(c)
+    local ok, o = pcall(function() return c:GetOwner() end)
+    if ok and o and o:IsValid() then return o end
+    return nil
+end
+
+local function dumpIds(f, counts)
+    local marks = 0
+    local function mark(what)
+        marks = marks + 1
+        f:write(string.format("#%d BEFORE %s\n", marks, what))
+        f:flush()
+    end
+    local function row(kind, owner, name, id, loc, extra)
+        f:write(table.concat({ kind, owner, name, id, loc, extra or "-" }, "\t") .. "\n")
+        f:flush()
+        counts[kind] = (counts[kind] or 0) + 1
+    end
+
+    for _, c in ipairs(findAllLive("BP_InteractiveComponentBase_C")) do
+        local name = lastSegment(fullName(c))
+        mark(name)
+        local o = ownerOf(c)
+        if o then row("part", lastSegment(fullName(o)), name, componentId(c), componentLoc(c))
+        else counts.skipped = counts.skipped + 1 end
+    end
+
+    for _, c in ipairs(findAllLive("BP_Connector_C")) do
+        local name = lastSegment(fullName(c))
+        mark(name)
+        local o = ownerOf(c)
+        if o then row("conn", lastSegment(fullName(o)), name, "-", componentLoc(c))
+        else counts.skipped = counts.skipped + 1 end
+    end
+
+    local actorNames = {}
+    for _, cls in ipairs({ "BP_DismantleActor_C", "BP_Door_Base_C", "BP_WindowBase_C" }) do
+        for _, a in ipairs(findAllLive(cls)) do
+            local addr = addrOf(a)
+            if not actorNames[addr] then
+                local name = lastSegment(fullName(a))
+                actorNames[addr] = name
+                mark(name)
+                row("actor", cls, name, "-", actorLoc(a), saveTag(a))
+            end
+        end
+    end
+
+    for _, c in ipairs(findAllLive("StaticMeshComponent")) do
+        local o = ownerOf(c)
+        local owner = o and actorNames[addrOf(o)]
+        if owner then
+            local name = lastSegment(fullName(c))
+            mark(owner .. "|" .. name)
+            row("acomp", owner, name, "-", componentLoc(c))
+        end
+    end
+end
+
+RegisterKeyBind(Key.K, { ModifierKey.CONTROL }, function()
+    runSafely("Ctrl+K", function()
+        if not findFirstLive("BP_DeconstructionSimCharacter_C") then
+            log("no player character found, load into a house or the warehouse first")
+            return
+        end
+        local path = scriptDir() .. "/../ids_" .. os.date("%H%M%S") .. ".txt"
+        local f, err = io.open(path, "w")
+        if not f then
+            log("cannot open " .. path .. ": " .. tostring(err))
+            return
+        end
+        log("dumping ids to " .. path .. " (the game may freeze for a few seconds)")
+        f:write("# DSCoopProbe v12 id dump " .. os.date("%Y-%m-%d %H:%M:%S") .. "\n")
+        local counts = { skipped = 0 }
+        local ok, dumpErr = pcall(dumpIds, f, counts)
+        f:close()
+        if not ok then log("dump error: " .. tostring(dumpErr)) end
+        log(string.format("ids dump done: %d house parts, %d connectors, %d actors, %d actor parts, %d skipped. File: %s",
+            counts.part or 0, counts.conn or 0, counts.actor or 0, counts.acomp or 0, counts.skipped, path))
+    end)
+end)
+
 -- every name can match several live objects (e.g. leftovers of the previous load), so keep lists
 local function buildExtraIndex()
     local ex = { actorByName = {}, actorByLoc = {}, compByKey = {} }
@@ -520,6 +622,28 @@ local function replayNew(e, ex)
     return "failed", lastErr
 end
 
+local function buildAllIndexes()
+    local byId, byKey, byLoc = buildIndex()
+    return { byId = byId, byKey = byKey, byLoc = byLoc, ex = buildExtraIndex(), at = os.time() }
+end
+
+-- Applies one recorded or received event. Returns "done", "missing" or "failed", err
+local function applyEvent(e, idx)
+    if e.kind ~= "fracture" and e.kind ~= "destroy" then return replayNew(e, idx.ex) end
+    local comp = (e.id ~= "-" and idx.byId[e.id]) or idx.byKey[e.actor .. "|" .. e.name]
+        or idx.byLoc[typeOf(e.name) .. "@" .. e.loc]
+    if not (comp and comp:IsValid()) then return "missing" end
+    local ok, err = pcall(function() comp:GetOwner():DestroyHousePartComponent(comp) end)
+    if ok then return "done" end
+    return "failed", err
+end
+
+local function countResult(stats, res)
+    if res == "done" then stats.done = stats.done + 1
+    elseif res == "missing" then stats.missing = stats.missing + 1
+    else stats.failed = stats.failed + 1 end
+end
+
 RegisterKeyBind(Key.P, { ModifierKey.CONTROL }, function()
     runSafely("Ctrl+P", function()
         if recording then
@@ -531,8 +655,7 @@ RegisterKeyBind(Key.P, { ModifierKey.CONTROL }, function()
             log("nothing to replay (rec_latest.txt missing or empty)")
             return
         end
-        local byId, byKey, byLoc = buildIndex()
-        local ex = buildExtraIndex()
+        local idx = buildAllIndexes()
         log(string.format("replaying %d events ...", #events))
         local stats = { done = 0, missing = 0, failed = 0 }
         local function step(startIdx)
@@ -541,28 +664,11 @@ RegisterKeyBind(Key.P, { ModifierKey.CONTROL }, function()
                 replaying = true
                 for i = startIdx, last do
                     local e = events[i]
-                    if e.kind ~= "fracture" and e.kind ~= "destroy" then
-                        local res, err = replayNew(e, ex)
+                    local okA, res, err = pcall(applyEvent, e, idx)
+                    if not okA then res, err = "failed", res end
+                    countResult(stats, res)
+                    if res ~= "done" or (e.kind ~= "fracture" and e.kind ~= "destroy") then
                         log(string.format("replay %s %s/%s -> %s %s", e.kind, e.actor, e.name, res, err and tostring(err) or ""))
-                        if res == "done" then stats.done = stats.done + 1
-                        elseif res == "missing" then stats.missing = stats.missing + 1
-                        else stats.failed = stats.failed + 1 end
-                    else
-                    local comp = (e.id ~= "-" and byId[e.id]) or byKey[e.actor .. "|" .. e.name]
-                        or byLoc[typeOf(e.name) .. "@" .. e.loc]
-                    if comp and comp:IsValid() then
-                        local ok, err = pcall(function()
-                            comp:GetOwner():DestroyHousePartComponent(comp)
-                        end)
-                        if ok then
-                            stats.done = stats.done + 1
-                        else
-                            stats.failed = stats.failed + 1
-                            log("replay error on " .. e.name .. ": " .. tostring(err))
-                        end
-                    else
-                        stats.missing = stats.missing + 1
-                    end
                     end
                 end
                 replaying = false
@@ -575,6 +681,120 @@ RegisterKeyBind(Key.P, { ModifierKey.CONTROL }, function()
         end
         step(1)
     end)
+end)
+
+------------------------------------------------------------------------
+-- Live co-op, receiving side: poll net_inbox.txt and apply what the other player broke.
+-- Ctrl+N prints the co-op counters.
+------------------------------------------------------------------------
+local netInPos = 0
+local netIdx = nil -- object lookup tables, built when the first event arrives
+
+local function fileSize(path)
+    local f = io.open(path, "rb")
+    if not f then return 0 end
+    local size = f:seek("end") or 0
+    f:close()
+    return size
+end
+
+-- Returns the complete new lines of the inbox since the last call.
+local function netReadInbox()
+    local f = io.open(NET_IN, "rb")
+    if not f then return {} end
+    local size = f:seek("end") or 0
+    if size < netInPos then netInPos = 0 end -- the helper started over with an empty inbox
+    if size == netInPos then
+        f:close()
+        return {}
+    end
+    f:seek("set", netInPos)
+    local data = f:read(size - netInPos) or ""
+    f:close()
+    local lastNewline = data:match(".*()\n")
+    if not lastNewline then return {} end -- only half a line so far, read it next time
+    netInPos = netInPos + lastNewline
+    local lines = {}
+    for raw in data:sub(1, lastNewline):gmatch("([^\n]*)\n") do
+        local line = raw:gsub("\r$", "")
+        if line ~= "" then lines[#lines + 1] = line end
+    end
+    return lines
+end
+
+local function netApplyLine(line)
+    local t, kind, actor, name, id, loc = line:match("^(%a)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)$")
+    if t ~= "E" then
+        log("net: ignored line " .. line)
+        return
+    end
+    local e = { kind = kind, actor = actor, name = name, id = id, loc = loc }
+    netStats.got = netStats.got + 1
+    netSent[actor .. "|" .. name] = os.time() -- the game's own follow-up hooks must not send it back
+    if not netIdx then netIdx = buildAllIndexes() end
+    local res, err = applyEvent(e, netIdx)
+    if res ~= "done" and os.time() - netIdx.at > 30 then
+        -- maybe the object is newer than our lookup tables: rebuild them (at most every 30 s)
+        netIdx = buildAllIndexes()
+        res, err = applyEvent(e, netIdx)
+    end
+    countResult(netStats, res)
+    log(string.format("net got %s %s/%s -> %s %s", kind, actor, name, res, err and tostring(err) or ""))
+end
+
+local function netTick()
+    if os.time() < netMutedUntil then return end -- our own world is still loading, keep events waiting
+    local lines = netReadInbox()
+    if #lines == 0 then return end
+    replaying = true
+    for _, line in ipairs(lines) do
+        local ok, err = pcall(netApplyLine, line)
+        if not ok then log("net error on " .. line .. ": " .. tostring(err)) end
+    end
+    replaying = false
+end
+
+local function netPollLoop()
+    ExecuteWithDelay(250, function()
+        ExecuteInGameThread(function()
+            local ok, err = pcall(netTick)
+            replaying = false
+            if not ok then log("net error: " .. tostring(err)) end
+            netPollLoop()
+        end)
+    end)
+end
+
+-- Loading a save: the game destroys the saved parts itself, which must not be sent to the other player.
+local function netOnLoad()
+    netMutedUntil = os.time() + NET_MUTE_AFTER_LOAD
+    netIdx = nil
+    log(string.format("net: save is loading, sending paused for %d s", NET_MUTE_AFTER_LOAD))
+    ExecuteWithDelay((NET_MUTE_AFTER_LOAD + 1) * 1000, function()
+        if os.time() >= netMutedUntil then
+            log(string.format("net: sending active again (%d load events not sent)", netMutedCount))
+            netMutedCount = 0
+        end
+    end)
+end
+
+for _, fn in ipairs({ "LoadGame", "LoadPlayer" }) do
+    local ok = pcall(RegisterHook, SAVE .. fn, function() netOnLoad() end)
+    if not ok then log("net: could not hook " .. fn .. ", load events may be sent to the other player") end
+end
+
+-- start fresh: empty outbox, skip anything already in the inbox
+do
+    local f = io.open(NET_OUT, "wb")
+    if f then f:close() end
+    netInPos = fileSize(NET_IN)
+end
+netPollLoop()
+
+RegisterKeyBind(Key.N, { ModifierKey.CONTROL }, function()
+    log(string.format("co-op: sent %d, received %d (done %d, missing %d, failed %d)%s",
+        netStats.sent, netStats.got, netStats.done, netStats.missing, netStats.failed,
+        os.time() < netMutedUntil and ", sending paused (save loading)" or ""))
 end)
 
 ------------------------------------------------------------------------
@@ -699,8 +919,8 @@ local function retryLoop(attempt)
 end
 retryLoop(1)
 
-log(string.format("v10 recorders for doors/windows/furniture: %d registered, %d failed", recorders2, recorders2Failed))
-log(string.format("loaded. %d hooks registered, %d failed. Keys: F6 player, F7 toggle log, F8 census, F9 +1000 money, Ctrl+K dump ids, Ctrl+R record, Ctrl+P replay (house+doors+windows+furniture), Ctrl+T spy", registered, failed))
+log(string.format("recorders for doors/windows/furniture: %d registered, %d failed", recorders2, recorders2Failed))
+log(string.format("v12 loaded. %d hooks registered, %d failed. Co-op is live while DSCoopRelay.exe runs. Keys: F6 player, F7 toggle log, F8 census, F9 +1000 money, Ctrl+K dump ids, Ctrl+R record, Ctrl+P replay (house+doors+windows+furniture), Ctrl+N co-op counters, Ctrl+T spy", registered, failed))
 if #failedNames > 0 then
     log("FAILED HOOKS: " .. table.concat(failedNames, " | "))
     local f = io.open(scriptDir() .. "/../hooks_failed.txt", "w")
