@@ -1,0 +1,9 @@
+# local test output written by the mod
+ids_*.txt
+rec_latest.txt
+hooks_failed.txt
+*.zip
+# big dumps from UE4SS (re-generate, do not commit game data)
+UE4SS_ObjectDump.txt
+*_actor_data.csv
+*.usmap

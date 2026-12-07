@@ -1,0 +1,16 @@
+doorcomp	BP_Door_Entrance_B2_Unified_C_0	Door	-	460,199,35
+doorcomp	BP_Door_Entrance_B2_Unified_C_0	FrameRight	-	464,197,140
+doorcomp	BP_Door_Entrance_B2_Unified_C_0	FrameLeft	-	374,197,140
+doorcomp	BP_Door_Entrance_B2_Unified_C_0	FrameUpper	-	419,197,246
+doorcomp	BP_Door_B2_Unified_C_1	Door	-	201,-289,34
+dcomp	BP_Dismantle_Bed_B_C_1	Bedding	-	43,361,39
+dcomp	BP_Dismantle_Bed_B_C_1	Mattres	-	43,361,39
+dcomp	BP_Dismantle_Bed_B_C_1	Floor	-	43,361,39
+dcomp	BP_Dismantle_Bed_B_C_1	Legs1	-	43,361,39
+dcomp	BP_Dismantle_Bed_B_C_1	Right	-	43,361,39
+dcomp	BP_Dismantle_Bed_B_C_1	Left	-	43,361,39
+dactor	BP_Dismantle_Bed_B_C_1	-	-	43,361,39
+dcomp	BP_Dismantle_Bed_B_C_1	Legs2	-	43,361,39
+wcomp	BP_Window_B02_C_2	WindowGlassLeft	-	0,0,0
+wcomp	BP_Window_B02_C_2	WindowGlassRight	-	0,0,0
+window	BP_Window_B02_C_2	-	-	186,279,181
