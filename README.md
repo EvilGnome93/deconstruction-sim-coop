@@ -29,9 +29,11 @@ Ctrl+N co-op counters, Ctrl+T spy mode.
 
 ## Play co-op (test)
 
-Both players need UE4SS and the mod from the zip (it contains `DSCoopProbe\relay\DSCoopRelay.exe`).
+Both players need UE4SS and the mod. `scripts\package.ps1 -WithUE4SS` makes `dist\DSCoop-friend-vNN.zip`
+with both; the friend unzips it into `DeconstructionSim\Binaries\Win64\`.
 
-1. Host: send your save file to your friend. Both start the game and load that same save.
+1. Both start the same house in the same state. Easiest: both start a new game and go to the same first house.
+   (Copying a save also works, but do not overwrite the friend's `Profiles.sav`.)
 2. Host: start `DSCoopRelay.exe`, pick 1 (Host).
 3. Friend: start `DSCoopRelay.exe`, pick 2 (Join). It finds the host through Steam, or asks for the join code.
 4. Break things. Keep the helper window open; it shows every event sent and received.
